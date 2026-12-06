@@ -1,0 +1,153 @@
+{
+  "dataset_id": "marina-deltas-2026-12",
+  "harbor_code": "SANYA-YACHT-PORT-04",
+  "base_epoch": 1764900000,
+  "deltas": [
+    {
+      "event_id": "EVT-1001",
+      "berth_id": "A-01",
+      "pier": "Pier-A",
+      "action": "UPSERT",
+      "source_tier": "harbor_master",
+      "event_epoch": 1764900100,
+      "sequence_no": 1,
+      "loa_max_m": 18.0,
+      "beam_max_m": 5.2,
+      "draft_limit_m": 3.4,
+      "shorepower": ["30A", "50A"],
+      "facility_tags": ["fuel_dock", "fresh_water", "pump_out", "customs_clearance"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764921600},
+        {"start_epoch": 1764921600, "end_epoch": 1764936000}
+      ],
+      "berth_fee_cny_hr": 420.0
+    },
+    {
+      "event_id": "EVT-1002",
+      "berth_id": "A-01",
+      "pier": "Pier-A",
+      "action": "UPSERT",
+      "source_tier": "telemetry_sync",
+      "event_epoch": 1764900200,
+      "sequence_no": 2,
+      "loa_max_m": 16.5,
+      "beam_max_m": 4.8,
+      "draft_limit_m": 2.9,
+      "shorepower": ["30A"],
+      "facility_tags": ["fresh_water"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764918000}
+      ],
+      "berth_fee_cny_hr": 380.0
+    },
+    {
+      "event_id": "EVT-1003",
+      "berth_id": "A-02",
+      "pier": "Pier-A",
+      "action": "UPSERT",
+      "source_tier": "dock_sensor",
+      "event_epoch": 1764900150,
+      "sequence_no": 3,
+      "loa_max_m": 22.0,
+      "beam_max_m": 6.0,
+      "draft_limit_m": 4.1,
+      "shorepower": ["50A", "3-phase"],
+      "facility_tags": ["fresh_water", "wifi_fiber", "crew_lounge", "fuel_dock"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764939600}
+      ],
+      "berth_fee_cny_hr": 680.0
+    },
+    {
+      "event_id": "EVT-1004",
+      "berth_id": "B-04",
+      "pier": "Pier-B",
+      "action": "UPSERT",
+      "source_tier": "harbor_master",
+      "event_epoch": 1764900180,
+      "sequence_no": 4,
+      "loa_max_m": 28.0,
+      "beam_max_m": 7.2,
+      "draft_limit_m": 4.8,
+      "shorepower": ["50A", "3-phase"],
+      "facility_tags": ["fresh_water", "pump_out", "crane_lift", "security_gate"],
+      "availability_intervals": [
+        {"start_epoch": 1764910800, "end_epoch": 1764943200}
+      ],
+      "berth_fee_cny_hr": 960.0
+    },
+    {
+      "event_id": "EVT-1005",
+      "berth_id": "B-07",
+      "pier": "Pier-B",
+      "action": "UPSERT",
+      "source_tier": "operator_manual",
+      "event_epoch": 1764900220,
+      "sequence_no": 5,
+      "loa_max_m": 14.0,
+      "beam_max_m": 4.4,
+      "draft_limit_m": 2.4,
+      "shorepower": ["30A"],
+      "facility_tags": ["fresh_water", "kayak_rack", "wifi_fiber"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764928800}
+      ],
+      "berth_fee_cny_hr": 290.0
+    },
+    {
+      "event_id": "EVT-1006",
+      "berth_id": "C-03",
+      "pier": "Pier-C",
+      "action": "UPSERT",
+      "source_tier": "harbor_master",
+      "event_epoch": 1764900250,
+      "sequence_no": 6,
+      "loa_max_m": 36.0,
+      "beam_max_m": 8.6,
+      "draft_limit_m": 5.5,
+      "shorepower": ["3-phase"],
+      "facility_tags": ["fuel_dock", "customs_clearance", "crew_lounge", "high_speed_bunker"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764950400}
+      ],
+      "berth_fee_cny_hr": 1450.0
+    },
+    {
+      "event_id": "EVT-1007",
+      "berth_id": "S-01",
+      "pier": "Superyacht-Quay",
+      "action": "UPSERT",
+      "source_tier": "harbor_master",
+      "event_epoch": 1764900300,
+      "sequence_no": 7,
+      "loa_max_m": 52.0,
+      "beam_max_m": 10.5,
+      "draft_limit_m": 6.4,
+      "shorepower": ["50A", "3-phase"],
+      "facility_tags": ["high_speed_bunker", "customs_clearance", "helipad_transfer", "fresh_water", "security_gate"],
+      "availability_intervals": [
+        {"start_epoch": 1764907200, "end_epoch": 1764964800}
+      ],
+      "berth_fee_cny_hr": 2800.0
+    },
+    {
+      "event_id": "EVT-1008",
+      "berth_id": "C-09",
+      "pier": "Pier-C",
+      "action": "UPSERT",
+      "source_tier": "dock_sensor",
+      "event_epoch": 1764900340,
+      "sequence_no": 8,
+      "loa_max_m": 20.0,
+      "beam_max_m": 5.6,
+      "draft_limit_m": 3.6,
+      "shorepower": ["30A", "50A"],
+      "facility_tags": ["fresh_water", "pump_out", "fuel_dock"],
+      "availability_intervals": [
+        {"start_epoch": 1764914400, "end_epoch": 1764928800},
+        {"start_epoch": 1764928800, "end_epoch": 1764946800}
+      ],
+      "berth_fee_cny_hr": 520.0
+    }
+  ]
+}

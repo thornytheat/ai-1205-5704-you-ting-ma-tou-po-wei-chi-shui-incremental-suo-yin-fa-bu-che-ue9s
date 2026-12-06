@@ -1,0 +1,44 @@
+{
+  "notice_batch_id": "DREDGE-2026-12-05-AM",
+  "notices": [
+    {
+      "notice_id": "DRG-201",
+      "berth_id": "B-04",
+      "closure_type": "dredge_excavation",
+      "reason_code": "SILT_CLEARANCE",
+      "start_epoch": 1764918000,
+      "end_epoch": 1764932400,
+      "shorepower_offline": ["50A"],
+      "priority": 90
+    },
+    {
+      "notice_id": "DRG-202",
+      "berth_id": "B-04",
+      "closure_type": "dredge_excavation",
+      "reason_code": "BARGE_MOORING_EXTEND",
+      "start_epoch": 1764925200,
+      "end_epoch": 1764939600,
+      "shorepower_offline": ["50A", "3-phase"],
+      "priority": 100
+    },
+    {
+      "notice_id": "PWR-301",
+      "berth_id": "C-09",
+      "closure_type": "shorepower_maintenance",
+      "reason_code": "BREAKER_TRIP_INSPECTION",
+      "start_epoch": 1764914400,
+      "end_epoch": 1764921600,
+      "shorepower_offline": ["50A"],
+      "priority": 80
+    }
+  ],
+  "emergency_dredge_batch": {
+    "recall_id": "RCL-901",
+    "reason": "Silt surge reduced Pier-A outer channel depth before dredging clearance",
+    "affected_berths": ["A-02", "C-03"],
+    "closure_window": {
+      "start_epoch": 1764907200,
+      "end_epoch": 1764936000
+    }
+  }
+}

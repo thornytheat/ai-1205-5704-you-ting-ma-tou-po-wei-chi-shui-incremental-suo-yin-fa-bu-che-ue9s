@@ -1,0 +1,33 @@
+{
+  "policy_version": "2026.12.05",
+  "keel_clearance_margin_m": 0.35,
+  "beam_clearance_margin_m": 0.25,
+  "loa_clearance_margin_m": 0.5,
+  "draft_bucket_step_m": 0.5,
+  "loa_bucket_step_m": 3.0,
+  "shorepower_tiers": ["30A", "50A", "3-phase"],
+  "source_priority": {
+    "harbor_master": 100,
+    "dredge_dispatch": 90,
+    "dock_sensor": 70,
+    "operator_manual": 50,
+    "telemetry_sync": 30
+  },
+  "bm25": {
+    "k1": 1.35,
+    "b": 0.72
+  },
+  "fusion": {
+    "method": "rrf_zscore",
+    "rrf_k": 60,
+    "weights": {
+      "draft_fit": 0.4,
+      "shorepower_match": 0.35,
+      "bm25_facility": 0.25
+    },
+    "calibration_temperature": 1.0
+  },
+  "cache": {
+    "max_entries": 256
+  }
+}

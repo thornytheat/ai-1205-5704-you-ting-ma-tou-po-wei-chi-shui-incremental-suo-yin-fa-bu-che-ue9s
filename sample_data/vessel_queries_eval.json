@@ -1,0 +1,52 @@
+{
+  "eval_suite_id": "marina-search-eval-v1",
+  "queries": [
+    {
+      "query_id": "Q-01",
+      "vessel_name": "MY Aurora 20",
+      "vessel_loa_m": 17.2,
+      "vessel_beam_m": 4.9,
+      "vessel_draft_m": 2.8,
+      "required_shorepower": "50A",
+      "window_start": 1764910800,
+      "window_end": 1764925200,
+      "facility_query": "fuel_dock fresh_water customs_clearance",
+      "relevant_berths": {
+        "A-01": 3,
+        "A-02": 2,
+        "C-09": 1
+      }
+    },
+    {
+      "query_id": "Q-02",
+      "vessel_name": "SY Coral Drift 34",
+      "vessel_loa_m": 32.5,
+      "vessel_beam_m": 7.8,
+      "vessel_draft_m": 4.7,
+      "required_shorepower": "3-phase",
+      "window_start": 1764910800,
+      "window_end": 1764928800,
+      "facility_query": "high_speed_bunker customs_clearance security_gate",
+      "relevant_berths": {
+        "C-03": 3,
+        "S-01": 2
+      }
+    },
+    {
+      "query_id": "Q-03-EMPTY-REL",
+      "vessel_name": "Catamaran Unmatched 70",
+      "vessel_loa_m": 68.0,
+      "vessel_beam_m": 14.5,
+      "vessel_draft_m": 8.2,
+      "required_shorepower": "3-phase",
+      "window_start": 1764910800,
+      "window_end": 1764925200,
+      "facility_query": "cryogenic_dock",
+      "relevant_berths": {}
+    }
+  ],
+  "degraded_stress_cases": {
+    "extreme_logits": [500.0, 498.5, -500.0, 0.0, -499.0],
+    "scaled_bm25_multiplier": 100.0
+  }
+}
