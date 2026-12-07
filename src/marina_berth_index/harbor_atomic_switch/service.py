@@ -69,5 +69,9 @@ class HarborAtomicSwitchService:
     def get_generation(self, generation_id: int) -> GenerationRecord | None:
         return self._router.get_generation(generation_id)
 
+    def mark_generation_status(self, generation_id: int, status: str) -> None:
+        """Persist an explicit terminal generation status (e.g. ROLLED_BACK after unseal)."""
+        self._router.update_generation_status(generation_id, status)
+
     def list_generations(self) -> list[GenerationRecord]:
         return self._router.list_generations()

@@ -30,12 +30,14 @@ class DredgeRecallRollbackService:
         reason: str,
         expected_lock_version: int | None = None,
         operator_id: str = "harbor_control",
+        order_id: str | None = None,
     ) -> RollbackReceipt:
         req = RollbackRequest(
             target_generation_id=target_generation_id,
             reason=reason,
             expected_lock_version=expected_lock_version,
             operator_id=operator_id,
+            order_id=order_id,
         )
         return self._coordinator.execute_rollback(req)
 

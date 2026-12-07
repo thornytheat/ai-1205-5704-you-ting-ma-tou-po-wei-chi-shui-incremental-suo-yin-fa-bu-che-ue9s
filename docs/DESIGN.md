@@ -36,11 +36,18 @@
 | 空集与零正样本安全评测 | 无相关泊位查询或全泊位被疏浚封泊；直觉处理易导致：`dcg / idcg` 或 `hits / pos_total` 除零崩溃 | 显式返回 `EMPTY_RELEVANT_SET` / `ALL_BERTHS_TOMBSTONED` 状态码与安全零分并单独计数 | `src/marina_berth_index/berth_query_planner/bm25_berth_ranker.py:219` | `tests/test_berth_query_planner.py::TestBerthQueryPlanner::test_empty_relevant_berth_ndcg_mrr_safe` |
 | 多路异构分数融合与位置纠偏 | 异构多路召回分值尺度差异百倍；直觉处理易导致：直接线性相加导致 BM25 放大 100 倍后碾压吃水与岸电物理匹配 | 采用 RRF 倒数秩融合叠加 Welford Z-Score 校准，保证单路正比例放缩不改变融合排序 | `src/marina_berth_index/berth_query_planner/bm25_berth_ranker.py:163` | `tests/test_berth_query_planner.py::TestBerthQueryPlanner::test_rrf_zscore_scale_invariant_fusion` |
 | 版本与参数变更缓存自动失效 | 发布、回滚或超参变更后阅读器复用旧缓存；直觉处理易导致：仅按查询键缓存导致疏浚回滚或策略阈值改动后返回旧索引结果 | 缓存键绑定 `(generation_id, config_hash, segment_digest)`，任一要素变更自动失效重建 | `src/marina_berth_index/draft_inverted_seg/inverted_segment.py:110` | `tests/test_draft_inverted_seg.py::TestDraftInvertedSeg::test_generation_config_cache_invalidation` |
+| 并发写世代号撞号 | 泊位发布与疏浚封泊并发各取 `MAX(id)+1`；直觉处理易导致：两个写者拿到同一世代号并互相覆盖快照 | 独立单调序列表在 `BEGIN IMMEDIATE` 写事务内预留世代号，注册表与快照表对 `generation_id` 主键冲突硬失败 `GENERATION_ID_COLLISION` | `src/marina_berth_index/core/harbor_wal.py` `src/marina_berth_index/harbor_atomic_switch/generation_router.py` | `tests/test_concurrent_unseal_idempotency.py::TestGenerationReservationAndCollision` |
+| 撤泊解封范围语义改写 | 整代回退可快速恢复基线却抹掉同期他泊位吃水增量与岸电检修；直觉处理易导致：无条件整代回退覆盖并发更新 | 系统比对基线/召回/活跃三代快照裁定 `FULL_GENERATION_ROLLBACK` 与 `LOCAL_INCREMENTAL_UNSEAL`，局部解封只抬升召回封泊并保留并发增量 | `src/marina_berth_index/dredge_recall_rollback/unseal_scope.py` `src/marina_berth_index/dredge_recall_rollback/rollback_coordinator.py` | `tests/test_concurrent_unseal_idempotency.py::TestUnsealScopeAdjudication` |
+| 作废世代被再次选为回滚目标 | 已 `ROLLED_BACK` 的世代仍可被回滚选中；直觉处理易导致：复活已撤销的封泊世代破坏状态机 | CAS 之前校验目标世代状态，作废世代直接拒绝 `ROLLBACK_TARGET_VOIDED`，局部解封成功后亦把召回世代标记作废 | `src/marina_berth_index/harbor_atomic_switch/generation_router.py` `src/marina_berth_index/dredge_recall_rollback/rollback_coordinator.py` | `tests/test_concurrent_unseal_idempotency.py::TestVoidedGenerationGuard` |
+| 超时重试重复生效 | 客户端超时后重发同一发布/撤泊单；直觉处理易导致：同一单据生成两个世代或两次回滚 | 幂等表以 `order_id` 记录首发响应，重试回放原响应 `IDEMPOTENT_REPLAY`，同号不同体拒绝 `IDEMPOTENCY_KEY_REUSED` | `src/marina_berth_index/core/idempotency.py` `src/marina_berth_index/pipeline.py` | `tests/test_concurrent_unseal_idempotency.py::TestIdempotencyGuard` `tests/test_concurrent_unseal_idempotency.py::TestEngineLevelIdempotency` |
 
 ## 4. 核心不变式与一致性约束
 
 - 泊位数量守恒：`total_indexed_berths - tombstoned_berths_count == open_berths_count`。
 - 世代切换原子性：SQLite WAL 乐观锁版本号 `lock_version` 在每次成功发布或回滚后严格递增 `+1`，且 `active_generation_view.json` 与库内指针一致。
+- 世代号全局唯一且单调：并发发布与疏浚封泊共用同一预留序列，任一 `generation_id` 在世代注册表、段快照表、墓碑快照表中至多写入一次，撞号即 `GENERATION_ID_COLLISION` 硬失败。
+- 作废世代不可复活：进入 `ROLLED_BACK` 状态的世代不能再作为任何回滚的目标，重选即 `ROLLBACK_TARGET_VOIDED`。
+- 单据恰好生效一次：同一 `order_id` 的发布/疏浚撤泊/回滚重试只产生一次状态迁移，重试回放首发回执；回执明确携带世代号（`to_generation_id`、`lock_version`）与解封结果（`unseal_scope`、`lifted_notice_ids`、保留的并发增量）。
 - 审计链完整性：每条日志记录携带前驱摘要 `prev_digest` 与自身 `digest`，篡改任意历史记录即触发校验失败。
 
 ## 5. 运行边界与非目标范围

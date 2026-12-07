@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -26,11 +27,13 @@ class GenerationRouter:
         self._view_dir = view_dir or store.db_path.parent
 
     def allocate_next_generation_id(self) -> int:
-        with self._store.connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(generation_id), 0) AS max_id FROM harbor_generations;"
-            ).fetchone()
-            return int(row["max_id"]) + 1 if row is not None else 1
+        """Reserve the next strictly monotonic generation id under a SQLite write lock.
+
+        Concurrent publish and dredge-closure writers draw from the same
+        sequence so they can never share a generation id and clobber each
+        other's snapshots.
+        """
+        return self._store.reserve_generation_id()
 
     def register_staged_generation(
         self,
@@ -66,9 +69,21 @@ class GenerationRouter:
                         "MISSING_OR_MISMATCHED_TOMBSTONE",
                         f"Tombstone snapshot missing or digest mismatch for gen={generation_id}",
                     )
+                existing_gen = conn.execute(
+                    "SELECT generation_id FROM harbor_generations WHERE generation_id = ?;",
+                    (generation_id,),
+                ).fetchone()
+                if existing_gen is not None:
+                    raise MarinaIndexError(
+                        ReasonCode.GENERATION_ID_COLLISION,
+                        (
+                            f"Generation id {generation_id} is already staged or active; a publish "
+                            "and a dredge closure must never share a generation id"
+                        ),
+                    )
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO harbor_generations
+                    INSERT INTO harbor_generations
                     (generation_id, config_hash, segment_digest, tombstone_digest,
                      status, parent_generation_id, created_at, metadata_json)
                     VALUES (?, ?, ?, ?, 'STAGED', ?, ?, ?);
@@ -84,6 +99,12 @@ class GenerationRouter:
                     ),
                 )
                 conn.execute("COMMIT;")
+            except sqlite3.IntegrityError as exc:
+                conn.execute("ROLLBACK;")
+                raise MarinaIndexError(
+                    ReasonCode.GENERATION_ID_COLLISION,
+                    f"Generation id {generation_id} collided on insert: {exc}",
+                ) from exc
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
@@ -113,7 +134,7 @@ class GenerationRouter:
             try:
                 gen_row = conn.execute(
                     """
-                    SELECT generation_id, config_hash, segment_digest, tombstone_digest
+                    SELECT generation_id, config_hash, segment_digest, tombstone_digest, status
                     FROM harbor_generations WHERE generation_id = ?;
                     """,
                     (target_generation_id,),
@@ -122,6 +143,14 @@ class GenerationRouter:
                     raise MarinaIndexError(
                         ReasonCode.ROLLBACK_TARGET_NOT_FOUND,
                         f"Target generation {target_generation_id} is not registered",
+                    )
+                if str(gen_row["status"]) == "ROLLED_BACK":
+                    raise MarinaIndexError(
+                        ReasonCode.ROLLBACK_TARGET_VOIDED,
+                        (
+                            f"Generation {target_generation_id} was rolled back and voided; it can "
+                            "never be selected as a rollback target again"
+                        ),
                     )
 
                 ptr_row = conn.execute(
@@ -218,6 +247,25 @@ class GenerationRouter:
             new_lock_version=new_version,
             view_digest=view_digest,
         )
+
+    def update_generation_status(self, generation_id: int, status: str) -> None:
+        """Persist a terminal generation status such as ROLLED_BACK after a local unseal."""
+        with self._store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                cursor = conn.execute(
+                    "UPDATE harbor_generations SET status = ? WHERE generation_id = ?;",
+                    (status, generation_id),
+                )
+                if cursor.rowcount != 1:
+                    raise MarinaIndexError(
+                        ReasonCode.ROLLBACK_TARGET_NOT_FOUND,
+                        f"Cannot update status of missing generation {generation_id}",
+                    )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
 
     def get_generation(self, generation_id: int) -> GenerationRecord | None:
         with self._store.connect() as conn:

@@ -141,5 +141,106 @@ class TestE2EHarborPipeline(unittest.TestCase):
                     os.environ["MARINA_STATE_DIR"] = old_env
 
 
+def _write_delta(event_id: str, berth_id: str, draft: float) -> dict:
+    return {
+        "event_id": event_id,
+        "berth_id": berth_id,
+        "pier": "Pier-A",
+        "action": "UPSERT",
+        "source_tier": "harbor_master",
+        "event_epoch": 100,
+        "sequence_no": 1,
+        "loa_max_m": 20.0,
+        "beam_max_m": 5.5,
+        "draft_limit_m": draft,
+        "shorepower": ["50A"],
+        "facility_tags": ["fuel_dock"],
+        "availability_intervals": [{"start_epoch": 1000, "end_epoch": 9000}],
+        "berth_fee_cny_hr": 400.0,
+    }
+
+
+class TestHttpConcurrencyAndIdempotency(unittest.TestCase):
+    """HTTP router coverage for idempotency, local unseal, and voided targets."""
+
+    def test_publish_idempotency_retry_returns_same_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(state_dir=tmp)
+            body = {"deltas": [_write_delta("E1", "A-01", 3.4)], "order_id": "PUB-1"}
+            st1, doc1 = app.dispatch("POST", "/api/v1/marina/index/publish", body)
+            st2, doc2 = app.dispatch("POST", "/api/v1/marina/index/publish", body)
+            self.assertEqual(st1, 200)
+            self.assertEqual(st2, 200)
+            self.assertFalse(doc1["idempotent_replay"])
+            self.assertTrue(doc2["idempotent_replay"])
+            self.assertEqual(
+                doc1["switch_result"]["active_generation_id"],
+                doc2["switch_result"]["active_generation_id"],
+            )
+
+    def test_reused_order_id_with_different_body_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(state_dir=tmp)
+            app.dispatch(
+                "POST",
+                "/api/v1/marina/index/publish",
+                {"deltas": [_write_delta("E1", "A-01", 3.4)], "order_id": "DUP"},
+            )
+            st, err = app.dispatch(
+                "POST",
+                "/api/v1/marina/index/publish",
+                {"deltas": [_write_delta("E2", "B-07", 4.0)], "order_id": "DUP"},
+            )
+            self.assertEqual(st, 409)
+            self.assertEqual(err["error"], ReasonCode.IDEMPOTENCY_KEY_REUSED)
+
+    def test_local_unseal_preserves_concurrent_increment_and_voids_recall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(state_dir=tmp)
+            app.dispatch(
+                "POST",
+                "/api/v1/marina/index/publish",
+                {"deltas": [_write_delta("E1", "A-01", 3.4)]},
+            )
+            st_recall, recall = app.dispatch(
+                "POST",
+                "/api/v1/marina/dredge/recall",
+                {
+                    "recall_id": "RCL-HTTP",
+                    "affected_berths": ["A-01"],
+                    "closure_window": {"start_epoch": 1500, "end_epoch": 4500},
+                    "reason": "silt",
+                },
+            )
+            self.assertEqual(st_recall, 200)
+            recall_gen = recall["to_generation_id"]
+
+            # Concurrent berth increment after the recall.
+            app.dispatch(
+                "POST",
+                "/api/v1/marina/index/publish",
+                {"deltas": [_write_delta("E3", "B-07", 4.2)]},
+            )
+
+            st_rb, rb = app.dispatch(
+                "POST",
+                "/api/v1/marina/rollback",
+                {"target_generation_id": 1, "reason": "lift recall"},
+            )
+            self.assertEqual(st_rb, 200)
+            self.assertEqual(rb["unseal_scope"], "LOCAL_INCREMENTAL_UNSEAL")
+            self.assertIn("B-07", rb["preserved_concurrent_berths"])
+            self.assertIn("lock_version", rb)
+
+            # The recall generation is now voided and cannot be re-selected.
+            st_void, voided = app.dispatch(
+                "POST",
+                "/api/v1/marina/rollback",
+                {"target_generation_id": recall_gen, "reason": "retry"},
+            )
+            self.assertEqual(st_void, 409)
+            self.assertEqual(voided["error"], ReasonCode.ROLLBACK_TARGET_VOIDED)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .core import MarinaIndexError
+from .core import MarinaIndexError, ReasonCode
 from .pipeline import MarinaIndexEngine
 
 ROUTE_TABLE: list[dict[str, str]] = [
@@ -19,12 +19,12 @@ ROUTE_TABLE: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/v1/marina/state", "description": "Inspect active pointer, generations, and cache"},
     {"method": "GET", "path": "/api/v1/marina/journal", "description": "List chained audit receipts"},
     {"method": "POST", "path": "/api/v1/marina/deltas/ingest", "description": "Resolve berth delta priorities and intervals"},
-    {"method": "POST", "path": "/api/v1/marina/index/publish", "description": "Build incremental segment & atomic switch"},
+    {"method": "POST", "path": "/api/v1/marina/index/publish", "description": "Build incremental segment & atomic switch (optional order_id idempotency key)"},
     {"method": "POST", "path": "/api/v1/marina/tombstones/compile", "description": "Compile dredge closure tombstones"},
     {"method": "POST", "path": "/api/v1/marina/search", "description": "Search open berths with draft/shorepower/BM25"},
     {"method": "POST", "path": "/api/v1/marina/evaluate", "description": "Run offline NDCG/MRR retrieval evaluation"},
-    {"method": "POST", "path": "/api/v1/marina/dredge/recall", "description": "Issue emergency dredge closure recall generation"},
-    {"method": "POST", "path": "/api/v1/marina/rollback", "description": "Roll back active generation pointer via CAS"},
+    {"method": "POST", "path": "/api/v1/marina/dredge/recall", "description": "Issue emergency dredge closure recall generation (idempotent on recall_id/order_id)"},
+    {"method": "POST", "path": "/api/v1/marina/rollback", "description": "Roll back active generation via CAS with system-adjudicated unseal scope (optional order_id)"},
     {"method": "POST", "path": "/api/v1/marina/reconcile", "description": "Run four-way harbor state reconciliation"},
 ]
 
@@ -79,6 +79,7 @@ class MarinaRouter:
                     raw_notices=body.get("notices", []),
                     expected_lock_version=body.get("expected_lock_version"),
                     incremental=bool(body.get("incremental", True)),
+                    order_id=body.get("order_id"),
                 )
                 status = HTTPStatus.OK if res["switch_result"]["committed"] else HTTPStatus.CONFLICT
                 return status, res
@@ -101,6 +102,7 @@ class MarinaRouter:
                 res = self.engine.issue_dredge_recall(
                     raw_recall=body,
                     expected_lock_version=body.get("expected_lock_version"),
+                    order_id=body.get("order_id"),
                 )
                 status = HTTPStatus.OK if res["committed"] else HTTPStatus.CONFLICT
                 return status, res
@@ -109,6 +111,7 @@ class MarinaRouter:
                     target_generation_id=int(body["target_generation_id"]),
                     reason=str(body.get("reason", "API rollback")),
                     expected_lock_version=body.get("expected_lock_version"),
+                    order_id=body.get("order_id"),
                 )
                 status = HTTPStatus.OK if res["committed"] else HTTPStatus.CONFLICT
                 return status, res
@@ -121,6 +124,17 @@ class MarinaRouter:
 
             return HTTPStatus.NOT_FOUND, {"error": "ROUTE_NOT_FOUND", "path": path}
         except MarinaIndexError as exc:
+            conflict_codes = {
+                ReasonCode.STALE_GENERATION_CONFLICT,
+                ReasonCode.GENERATION_ID_COLLISION,
+                ReasonCode.IDEMPOTENCY_KEY_REUSED,
+                ReasonCode.ROLLBACK_TARGET_VOIDED,
+            }
+            if exc.reason_code in conflict_codes:
+                return HTTPStatus.CONFLICT, {
+                    "error": exc.reason_code,
+                    "message": exc.message,
+                }
             return HTTPStatus.BAD_REQUEST, {
                 "error": exc.reason_code,
                 "message": exc.message,

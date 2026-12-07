@@ -9,7 +9,12 @@ from typing import Any, Iterable
 
 from .berth_delta_stream import BerthDeltaStreamService
 from .berth_query_planner import BerthQueryPlannerService, BerthSearchQuery
-from .core import HarborWalStore, load_harbor_policy, resolve_state_dir
+from .core import (
+    HarborWalStore,
+    IdempotencyGuard,
+    load_harbor_policy,
+    resolve_state_dir,
+)
 from .draft_inverted_seg import DraftInvertedSegService
 from .dredge_recall_rollback import DredgeRecallRequest, DredgeRecallRollbackService
 from .harbor_atomic_switch import HarborAtomicSwitchService
@@ -68,6 +73,7 @@ class MarinaIndexEngine:
             store=self.store,
             export_dir=self.state_dir,
         )
+        self.idempotency_guard = IdempotencyGuard(self.store)
 
     def publish_delta_batch(
         self,
@@ -75,13 +81,31 @@ class MarinaIndexEngine:
         raw_notices: Iterable[dict[str, Any]] = (),
         expected_lock_version: int | None = None,
         incremental: bool = True,
+        order_id: str | None = None,
     ) -> dict[str, Any]:
         """Ingest deltas and dredge notices, build segments, and atomically switch active generation."""
+        deltas_list = list(raw_deltas)
+        notices_list = list(raw_notices)
+        idem = self.idempotency_guard.begin(
+            order_id,
+            order_kind="PUBLISH",
+            request_payload={
+                "deltas": deltas_list,
+                "notices": notices_list,
+                "expected_lock_version": expected_lock_version,
+                "incremental": incremental,
+            },
+        )
+        if idem is not None and idem.replay:
+            return self.idempotency_guard.complete(idem, idem.stored.response, idem.stored.response_status)
+
         ptr = self.switch_service.current_pointer()
         base_gen_id = ptr.active_generation_id if (incremental and ptr.active_generation_id > 0) else None
         expected_ver = expected_lock_version if expected_lock_version is not None else ptr.lock_version
 
-        ingestion = self.delta_service.ingest_raw_dicts(raw_deltas)
+        ingestion = self.delta_service.ingest_raw_dicts(deltas_list)
+        # Reserve the generation id under a WAL lock so a concurrent publish and
+        # a dredge closure never stage the same generation id.
         new_gen_id = self.switch_service.allocate_generation_id()
 
         seg_snap, seg_report = self.segment_service.build_and_persist_generation(
@@ -95,7 +119,7 @@ class MarinaIndexEngine:
         )
         tomb_snap = self.tombstone_service.compile_and_persist(
             generation_id=new_gen_id,
-            raw_notices=raw_notices,
+            raw_notices=notices_list,
             base_generation_id=base_gen_id,
         )
         self.switch_service.stage_generation(
@@ -120,7 +144,7 @@ class MarinaIndexEngine:
             segment_digest=seg_snap.segment_digest,
             tombstone_digest=tomb_snap.tombstone_digest,
         )
-        return {
+        result = {
             "ingestion": ingestion.to_dict(),
             "segment_report": seg_report.to_dict(),
             "tombstone_digest": tomb_snap.tombstone_digest,
@@ -128,6 +152,8 @@ class MarinaIndexEngine:
             "switch_result": switch_res.to_dict(),
             "journal_receipt": journal_entry.to_dict(),
         }
+        response_status = 200 if switch_res.committed else 409
+        return self.idempotency_guard.complete(idem, result, response_status)
 
     def search_berths(self, raw_query: dict[str, Any]) -> dict[str, Any]:
         query = BerthSearchQuery.from_dict(raw_query)
@@ -138,29 +164,68 @@ class MarinaIndexEngine:
         self.journal_service.log_evaluation(report)
         return report.to_dict()
 
-    def issue_dredge_recall(self, raw_recall: dict[str, Any], expected_lock_version: int | None = None) -> dict[str, Any]:
+    def issue_dredge_recall(
+        self,
+        raw_recall: dict[str, Any],
+        expected_lock_version: int | None = None,
+        order_id: str | None = None,
+    ) -> dict[str, Any]:
         req = DredgeRecallRequest.from_dict(raw_recall)
+        effective_order_id = order_id or req.order_id or req.recall_id
+        idem = self.idempotency_guard.begin(
+            effective_order_id,
+            order_kind="DREDGE_RECALL",
+            request_payload={
+                "recall": raw_recall,
+                "expected_lock_version": expected_lock_version,
+            },
+        )
+        if idem is not None and idem.replay:
+            return self.idempotency_guard.complete(idem, idem.stored.response, idem.stored.response_status)
+
         receipt = self.rollback_service.issue_dredge_recall(
             request=req,
             config_hash=self.config_hash,
             expected_lock_version=expected_lock_version,
         )
-        self.journal_service.log_rollback_receipt(receipt)
-        return receipt.to_dict()
+        if not receipt.idempotent_replay:
+            self.journal_service.log_rollback_receipt(receipt)
+        response = receipt.to_dict()
+        return self.idempotency_guard.complete(
+            idem, response, 200 if receipt.committed else 409
+        )
 
     def rollback(
         self,
         target_generation_id: int,
         reason: str = "Dredge recall reverted",
         expected_lock_version: int | None = None,
+        order_id: str | None = None,
     ) -> dict[str, Any]:
+        idem = self.idempotency_guard.begin(
+            order_id,
+            order_kind="GENERATION_ROLLBACK",
+            request_payload={
+                "target_generation_id": target_generation_id,
+                "reason": reason,
+                "expected_lock_version": expected_lock_version,
+            },
+        )
+        if idem is not None and idem.replay:
+            return self.idempotency_guard.complete(idem, idem.stored.response, idem.stored.response_status)
+
         receipt = self.rollback_service.rollback_to_generation(
             target_generation_id=target_generation_id,
             reason=reason,
             expected_lock_version=expected_lock_version,
+            order_id=order_id,
         )
-        self.journal_service.log_rollback_receipt(receipt)
-        return receipt.to_dict()
+        if not receipt.idempotent_replay:
+            self.journal_service.log_rollback_receipt(receipt)
+        response = receipt.to_dict()
+        return self.idempotency_guard.complete(
+            idem, response, 200 if receipt.committed else 409
+        )
 
     def reconcile(self, window_start: int = 1764910800, window_end: int = 1764925200) -> dict[str, Any]:
         ptr = self.switch_service.current_pointer()

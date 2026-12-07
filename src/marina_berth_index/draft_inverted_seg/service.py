@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any, Iterable
 
 from ..berth_delta_stream.contracts import ResolvedBerthSpec
-from ..core.harbor_wal import HarborWalStore
+from ..core.harbor_wal import HarborWalStore, MarinaIndexError, ReasonCode
 from .contracts import SegmentBuildReport, SegmentSnapshot
 from .inverted_segment import SegmentReaderCache, build_incremental_snapshot
 
@@ -54,13 +55,19 @@ class DraftInvertedSegService:
             try:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO harbor_segment_snapshots
+                    INSERT INTO harbor_segment_snapshots
                     (generation_id, config_hash, snapshot_json, digest)
                     VALUES (?, ?, ?, ?);
                     """,
                     (generation_id, config_hash, encoded, snapshot.segment_digest),
                 )
                 conn.execute("COMMIT;")
+            except sqlite3.IntegrityError as exc:
+                conn.execute("ROLLBACK;")
+                raise MarinaIndexError(
+                    ReasonCode.GENERATION_ID_COLLISION,
+                    f"Segment snapshot for generation {generation_id} already exists: {exc}",
+                ) from exc
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise

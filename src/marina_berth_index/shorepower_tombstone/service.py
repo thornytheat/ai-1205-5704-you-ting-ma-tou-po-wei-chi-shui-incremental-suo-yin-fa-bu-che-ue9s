@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any, Iterable
 
-from ..core.harbor_wal import HarborWalStore
+from ..core.harbor_wal import HarborWalStore, MarinaIndexError, ReasonCode
 from .contracts import DredgeClosureNotice, TombstoneEvaluation, TombstoneSnapshot
 from .tombstone_bitmap import compile_tombstone_snapshot, evaluate_berth_window
 
@@ -62,17 +63,42 @@ class ShorepowerTombstoneService:
             try:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO harbor_tombstone_snapshots
+                    INSERT INTO harbor_tombstone_snapshots
                     (generation_id, snapshot_json, digest)
                     VALUES (?, ?, ?);
                     """,
                     (generation_id, encoded, snapshot.tombstone_digest),
                 )
                 conn.execute("COMMIT;")
+            except sqlite3.IntegrityError as exc:
+                conn.execute("ROLLBACK;")
+                raise MarinaIndexError(
+                    ReasonCode.GENERATION_ID_COLLISION,
+                    f"Tombstone snapshot for generation {generation_id} already exists: {exc}",
+                ) from exc
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
         return snapshot
+
+    def build_unsealed_snapshot(
+        self,
+        generation_id: int,
+        base_snapshot: TombstoneSnapshot,
+        lifted_notice_ids: Iterable[str],
+    ) -> TombstoneSnapshot:
+        """Compile a new snapshot that only lifts the recalled closures, preserving concurrent notices."""
+        lifted = {nid for nid in lifted_notice_ids}
+        kept_notices: list[DredgeClosureNotice] = []
+        for notices in base_snapshot.notices_by_berth.values():
+            for notice in notices:
+                if notice.notice_id not in lifted:
+                    kept_notices.append(notice)
+        return compile_tombstone_snapshot(
+            generation_id=generation_id,
+            notices=kept_notices,
+            base_snapshot=None,
+        )
 
     def load_snapshot(self, generation_id: int) -> TombstoneSnapshot | None:
         """Load generation-scoped tombstone snapshot from SQLite WAL."""
@@ -86,6 +112,32 @@ class ShorepowerTombstoneService:
         if row is None:
             return None
         return TombstoneSnapshot.from_dict(json.loads(str(row["snapshot_json"])))
+
+    def persist_snapshot(self, snapshot: TombstoneSnapshot) -> TombstoneSnapshot:
+        """Persist an already-compiled snapshot (e.g. a locally unsealed generation) to WAL."""
+        encoded = json.dumps(snapshot.to_dict(), sort_keys=True, ensure_ascii=False)
+        with self._store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO harbor_tombstone_snapshots
+                    (generation_id, snapshot_json, digest)
+                    VALUES (?, ?, ?);
+                    """,
+                    (snapshot.generation_id, encoded, snapshot.tombstone_digest),
+                )
+                conn.execute("COMMIT;")
+            except sqlite3.IntegrityError as exc:
+                conn.execute("ROLLBACK;")
+                raise MarinaIndexError(
+                    ReasonCode.GENERATION_ID_COLLISION,
+                    f"Tombstone snapshot for generation {snapshot.generation_id} already exists: {exc}",
+                ) from exc
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return snapshot
 
     def evaluate_berth(
         self,

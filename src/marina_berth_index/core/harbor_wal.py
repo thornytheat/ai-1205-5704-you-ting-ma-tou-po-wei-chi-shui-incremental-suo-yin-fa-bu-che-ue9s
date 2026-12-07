@@ -29,6 +29,10 @@ class ReasonCode:
     ALL_BERTHS_TOMBSTONED = "ALL_BERTHS_TOMBSTONED"
     ROLLBACK_COMMITTED = "ROLLBACK_COMMITTED"
     ROLLBACK_TARGET_NOT_FOUND = "ROLLBACK_TARGET_NOT_FOUND"
+    ROLLBACK_TARGET_VOIDED = "ROLLBACK_TARGET_VOIDED"
+    GENERATION_ID_COLLISION = "GENERATION_ID_COLLISION"
+    IDEMPOTENT_REPLAY = "IDEMPOTENT_REPLAY"
+    IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED"
     RECONCILE_VERIFIED = "RECONCILE_VERIFIED"
     RECONCILE_MISMATCH = "RECONCILE_MISMATCH"
 
@@ -244,6 +248,27 @@ class HarborWalStore:
                     );
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS harbor_generation_sequence (
+                        seq_key TEXT PRIMARY KEY,
+                        last_generation_id INTEGER NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS harbor_idempotent_orders (
+                        order_id TEXT PRIMARY KEY,
+                        order_kind TEXT NOT NULL,
+                        request_digest TEXT NOT NULL,
+                        response_json TEXT NOT NULL,
+                        response_status INTEGER NOT NULL,
+                        idempotent_replay INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL
+                    );
+                    """
+                )
                 existing = conn.execute(
                     "SELECT lock_key FROM harbor_active_pointer WHERE lock_key = 'active';"
                 ).fetchone()
@@ -279,3 +304,104 @@ class HarborWalStore:
                 lock_version=int(row["lock_version"]),
                 updated_at=float(row["updated_at"]),
             )
+
+    def reserve_generation_id(self) -> int:
+        """Atomically reserve a strictly monotonic generation id under a WAL write lock.
+
+        Concurrent publishers and dredge closure issuers draw from this single
+        sequence, so two writers can never stage the same generation id and
+        clobber each other's snapshot.
+        """
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                row = conn.execute(
+                    "SELECT last_generation_id FROM harbor_generation_sequence WHERE seq_key = 'gen';"
+                ).fetchone()
+                if row is None:
+                    # Keep continuity with any generations created before the sequence existed.
+                    max_row = conn.execute(
+                        "SELECT COALESCE(MAX(generation_id), 0) AS max_id FROM harbor_generations;"
+                    ).fetchone()
+                    next_id = int(max_row["max_id"]) + 1
+                    conn.execute(
+                        "INSERT INTO harbor_generation_sequence (seq_key, last_generation_id) VALUES ('gen', ?);",
+                        (next_id,),
+                    )
+                else:
+                    next_id = int(row["last_generation_id"]) + 1
+                    conn.execute(
+                        "UPDATE harbor_generation_sequence SET last_generation_id = ? WHERE seq_key = 'gen';",
+                        (next_id,),
+                    )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return next_id
+
+    def get_idempotent_order(self, order_id: str) -> "IdempotentOrderRecord | None":
+        """Return a previously completed idempotent order, or None on first attempt."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT order_id, order_kind, request_digest, response_json, response_status,
+                       idempotent_replay, created_at
+                FROM harbor_idempotent_orders WHERE order_id = ?;
+                """,
+                (order_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return IdempotentOrderRecord(
+            order_id=str(row["order_id"]),
+            order_kind=str(row["order_kind"]),
+            request_digest=str(row["request_digest"]),
+            response=json.loads(str(row["response_json"])),
+            response_status=int(row["response_status"]),
+            idempotent_replay=bool(row["idempotent_replay"]),
+            created_at=float(row["created_at"]),
+        )
+
+    def save_idempotent_order(
+        self,
+        order_id: str,
+        order_kind: str,
+        request_digest: str,
+        response: dict[str, Any],
+        response_status: int,
+    ) -> bool:
+        """Persist a completed idempotent order. Returns False if the order already exists."""
+        now = time.time()
+        encoded = json.dumps(response, sort_keys=True, ensure_ascii=False)
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                cursor = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO harbor_idempotent_orders
+                    (order_id, order_kind, request_digest, response_json, response_status,
+                     idempotent_replay, created_at)
+                    VALUES (?, ?, ?, ?, ?, 0, ?);
+                    """,
+                    (order_id, order_kind, request_digest, encoded, int(response_status), now),
+                )
+                inserted = cursor.rowcount == 1
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return inserted
+
+
+@dataclass(frozen=True)
+class IdempotentOrderRecord:
+    """Stored first-execution result of an idempotent publish/recall/rollback order."""
+
+    order_id: str
+    order_kind: str
+    request_digest: str
+    response: dict[str, Any]
+    response_status: int
+    idempotent_replay: bool
+    created_at: float
